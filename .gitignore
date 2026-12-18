@@ -1,0 +1,21 @@
+# Python environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables and secrets
+.env
+
+# Generated application data
+data/
+
+# Build files
+build/
+dist/
+
+# IDE files
+.vscode/
+.idea/
