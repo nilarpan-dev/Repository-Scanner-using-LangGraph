@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .embedder import CodeEmbedder
+from .observability import log_event
 from .vector_store import CodeVectorStore
 
 
@@ -115,9 +116,13 @@ class CodeRetriever:
             top_k=top_k,
         )
 
-        # STEP 8: Convert database results into structured objects.
+        # STEP 8: Convert database results into structured objects,
+        # deduplicating identical evidence references.
+
+        log_event("retrieval_started", top_k=top_k)
 
         retrieved_results = []
+        seen_evidence_refs: set[str] = set()
 
         for match in matches:
 
@@ -135,24 +140,36 @@ class CodeRetriever:
                 distance=match["distance"],
             )
 
+            if result.evidence_ref in seen_evidence_refs:
+                continue
+            seen_evidence_refs.add(result.evidence_ref)
+
             retrieved_results.append(result)
+
+        log_event(
+            "retrieval_completed",
+            results_count=len(retrieved_results),
+        )
 
         return retrieved_results
 
     @staticmethod
     def format_context(
         results: list[RetrievedCode],
+        max_chars: int = 16000,
     ) -> str:
         """
-        Format retrieved code chunks into context for an LLM.
-
-        Each section includes its original source reference.
+        Format retrieved code chunks into context for an LLM,
+        respecting a maximum character budget while keeping complete
+        highest-ranked chunks.
         """
 
         if not results:
             return ""
 
         sections = []
+        total_chars = 0
+        separator = "\n\n---\n\n"
 
         for index, result in enumerate(results, start=1):
 
@@ -165,6 +182,11 @@ class CodeRetriever:
                 f"{result.content}"
             )
 
-            sections.append(section)
+            added_chars = len(section) + (len(separator) if sections else 0)
+            if sections and total_chars + added_chars > max_chars:
+                break
 
-        return "\n\n---\n\n".join(sections)
+            sections.append(section)
+            total_chars += added_chars
+
+        return separator.join(sections)

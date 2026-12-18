@@ -50,6 +50,7 @@ class CodeVectorStore:
         self,
         chunks: Sequence[CodeChunk],
         embeddings: np.ndarray,
+        extra_metadata: Sequence[dict[str, str | int]] | None = None,
     ) -> int:
         """Store code chunks with their vectors and metadata."""
 
@@ -107,8 +108,9 @@ class CodeVectorStore:
         ]
 
         # Store searchable metadata separately.
-        metadatas = [
-            {
+        metadatas = []
+        for index, chunk in enumerate(chunks):
+            metadata = {
                 "source_path": chunk.source_path,
                 "language": chunk.language,
                 "start_line": chunk.start_line,
@@ -116,16 +118,30 @@ class CodeVectorStore:
                 "chunk_type": chunk.chunk_type,
                 "symbol": chunk.symbol or "",
             }
-            for chunk in chunks
-        ]
+            if extra_metadata is not None and index < len(extra_metadata):
+                metadata.update(extra_metadata[index])
+            metadatas.append(metadata)
 
-        # Upsert inserts new records and updates existing IDs.
-        self.collection.upsert(
-            ids=ids,
-            embeddings=embeddings.tolist(),
-            documents=documents,
-            metadatas=metadatas,
-        )
+        # Upsert inserts new records and updates existing IDs in safe batches
+        # so large repositories do not exceed ChromaDB's max batch size.
+        embedding_rows = embeddings.tolist()
+        max_batch = 2000
+        get_max_batch = getattr(self.client, "get_max_batch_size", None)
+        if callable(get_max_batch):
+            try:
+                max_batch = min(max_batch, int(get_max_batch()))
+            except (TypeError, ValueError):
+                pass
+        max_batch = max(1, max_batch)
+
+        for start in range(0, len(ids), max_batch):
+            end = start + max_batch
+            self.collection.upsert(
+                ids=ids[start:end],
+                embeddings=embedding_rows[start:end],
+                documents=documents[start:end],
+                metadatas=metadatas[start:end],
+            )
 
         return len(chunks)
 
@@ -192,3 +208,66 @@ class CodeVectorStore:
         """Return the number of stored chunks."""
 
         return self.collection.count()
+
+    def get_indexed_file_hashes(
+        self,
+        repo_root: str | None = None,
+    ) -> dict[str, str]:
+        """
+        Return a mapping of `source_path -> file_hash` for currently
+        indexed chunks.
+        """
+
+        if self.collection.count() == 0:
+            return {}
+
+        where = {"repo_root": repo_root} if repo_root else None
+        records = self.collection.get(
+            where=where,
+            include=["metadatas"],
+        )
+
+        hashes: dict[str, str] = {}
+        for metadata in records.get("metadatas") or []:
+            if not metadata:
+                continue
+            source_path = metadata.get("source_path")
+            file_hash = metadata.get("file_hash", "")
+            if source_path and source_path not in hashes:
+                hashes[str(source_path)] = str(file_hash)
+
+        return hashes
+
+    def delete_by_source_paths(
+        self,
+        source_paths: Sequence[str],
+    ) -> int:
+        """Delete all stored chunks belonging to the given source paths."""
+
+        unique_paths = [p for p in dict.fromkeys(source_paths) if p]
+        if not unique_paths or self.collection.count() == 0:
+            return 0
+
+        deleted_count = 0
+        for start in range(0, len(unique_paths), 500):
+            batch_paths = unique_paths[start:start + 500]
+            existing = self.collection.get(
+                where={"source_path": {"$in": batch_paths}},
+                include=[],
+            )
+            ids_to_delete = existing.get("ids") or []
+            if ids_to_delete:
+                self.collection.delete(ids=ids_to_delete)
+                deleted_count += len(ids_to_delete)
+
+        return deleted_count
+
+    def clear(self) -> None:
+        """Remove all chunks from the collection for a clean rebuild."""
+
+        self.client.delete_collection(name=COLLECTION_NAME)
+        self.collection = self.client.get_or_create_collection(
+            name=COLLECTION_NAME,
+            embedding_function=None,
+            metadata={"hnsw:space": "cosine"},
+        )

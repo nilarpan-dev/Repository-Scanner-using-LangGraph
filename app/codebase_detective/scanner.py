@@ -47,6 +47,12 @@ SENSITIVE_FILENAMES = {
     ".netrc",
     ".npmrc",
     ".pypirc",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "pipfile.lock",
+    "cargo.lock",
 }
 
 SENSITIVE_EXTENSIONS = {
@@ -54,6 +60,11 @@ SENSITIVE_EXTENSIONS = {
     ".key",
     ".p12",
     ".pfx",
+    ".sqlite",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".sqlite-journal",
+    ".db",
 }
 
 

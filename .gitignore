@@ -11,10 +11,16 @@ __pycache__/
 
 # Generated application data
 data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 
 # Build files
 build/
 dist/
+frontend/node_modules/
+frontend/dist/
 
 # IDE files
 .vscode/

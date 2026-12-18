@@ -43,9 +43,9 @@ class ReadFileInput(BaseModel):
     )
 
     max_chars: int = Field(
-        default=12000,
+        default=4000,
         ge=100,
-        le=30000,
+        le=12000,
         description="Maximum number of source characters to return.",
     )
 
@@ -128,7 +128,11 @@ def create_codebase_tool_registry(
                 "symbol": item.symbol,
                 "language": item.language,
                 "distance": item.distance,
-                "code": item.content,
+                "code": (
+                    item.content[:1500] + "\n... [truncated]"
+                    if len(item.content) > 1500
+                    else item.content
+                ),
             }
             for item in results
         ]
@@ -253,11 +257,15 @@ def create_codebase_tool_registry(
                             f"L{symbol_info.start_line}"
                             f"-L{symbol_info.end_line}"
                         ),
-                        "code": snippet,
+                        "code": (
+                            snippet[:2000] + "\n... [truncated]"
+                            if len(snippet) > 2000
+                            else snippet
+                        ),
                     }
                 )
 
-        return matches[:10]
+        return matches[:5]
 
     registry.register_tool(
         name="find_function",
