@@ -8,6 +8,12 @@ function parseEvidenceRef(ref) {
   return { path: match[1], start, end };
 }
 
+const STARTER_QUERIES = [
+  "Where is scan_repository defined and called?",
+  "How does record_tool_results extract and deduplicate evidence_ref?",
+  "How are sensitive files and symlinks blocked?",
+];
+
 export default function App() {
   const [repoPath, setRepoPath] = useState(".");
   const [rebuild, setRebuild] = useState(false);
@@ -28,6 +34,7 @@ export default function App() {
   const [health, setHealth] = useState(null);
   const [indexReport, setIndexReport] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
+  const [selectedRef, setSelectedRef] = useState("");
 
   async function loadHealth(currentRepo = repoPath) {
     try {
@@ -56,10 +63,11 @@ export default function App() {
     setErrorMsg("");
     setActiveThreadId(threadId);
     setFilePreview(null);
+    setSelectedRef("");
     try {
       const res = await fetch(`/api/threads/${encodeURIComponent(threadId)}`);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to load thread.");
+      if (!res.ok) throw new Error(data.detail || "Failed to load case file.");
       setMessages(data.messages || []);
       setToolCalls(data.tool_calls || []);
       setToolResults(data.tool_results || []);
@@ -72,10 +80,11 @@ export default function App() {
   async function handleNewThread() {
     setErrorMsg("");
     setFilePreview(null);
+    setSelectedRef("");
     try {
       const res = await fetch("/api/threads", { method: "POST" });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to create thread.");
+      if (!res.ok) throw new Error(data.detail || "Failed to open new case.");
       setActiveThreadId(data.thread_id);
       setMessages([]);
       setToolCalls([]);
@@ -94,7 +103,7 @@ export default function App() {
         method: "DELETE",
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to delete thread.");
+      if (!res.ok) throw new Error(data.detail || "Failed to close case.");
 
       if (activeThreadId === threadId) {
         setActiveThreadId(null);
@@ -103,6 +112,7 @@ export default function App() {
         setToolResults([]);
         setEvidenceRefs([]);
         setFilePreview(null);
+        setSelectedRef("");
       }
       await loadThreads();
     } catch (err) {
@@ -120,7 +130,7 @@ export default function App() {
         body: JSON.stringify({ repo_path: repoPath, rebuild }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Indexing failed.");
+      if (!res.ok) throw new Error(data.detail || "Archive indexing failed.");
       setIndexReport(data);
       setInspectorTab("system");
       await loadHealth(repoPath);
@@ -131,14 +141,15 @@ export default function App() {
     }
   }
 
-  async function handleSendMessage(e) {
-    e.preventDefault();
-    const trimmed = input.trim();
+  async function sendQuery(queryText) {
+    const trimmed = queryText.trim();
     if (!trimmed || chatBusy) return;
 
+    const previousMessages = messages;
     setErrorMsg("");
     setChatBusy(true);
     setInput("");
+    setMessages((prev) => [...prev, { role: "user", content: trimmed }]);
 
     try {
       const res = await fetch("/api/chat", {
@@ -151,7 +162,7 @@ export default function App() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Chat request failed.");
+      if (!res.ok) throw new Error(data.detail || "Investigation failed.");
 
       setActiveThreadId(data.thread_id);
       setMessages(data.messages || []);
@@ -160,6 +171,7 @@ export default function App() {
       setEvidenceRefs(data.evidence_refs || []);
       await loadThreads();
     } catch (err) {
+      setMessages(previousMessages);
       setErrorMsg(err.message);
       setInput(trimmed);
     } finally {
@@ -167,16 +179,22 @@ export default function App() {
     }
   }
 
+  async function handleSendMessage(e) {
+    e.preventDefault();
+    await sendQuery(input);
+  }
+
   async function handleOpenEvidence(ref) {
     const parsed = parseEvidenceRef(ref);
     if (!parsed) return;
     setErrorMsg("");
+    setSelectedRef(ref);
     try {
       const res = await fetch(
         `/api/file?repo_path=${encodeURIComponent(repoPath)}&path=${encodeURIComponent(parsed.path)}`
       );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Could not read file.");
+      if (!res.ok) throw new Error(data.detail || "Could not inspect exhibit.");
       setFilePreview({
         ...data,
         highlightStart: parsed.start,
@@ -198,11 +216,20 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <h1>Codebase Detective</h1>
-          <span className="badge">Read-Only</span>
+          <div className="brand-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </div>
+          <div className="brand-text">
+            <h1>Codebase Detective</h1>
+            <span className="brand-sub">Special Investigation Unit</span>
+          </div>
+          <span className="stamp brass">Read-Only</span>
           {health && (
-            <span className={`badge ${health.groq_api_key_configured ? "ok" : "err"}`}>
-              {health.groq_api_key_configured ? "Groq Ready" : "GROQ_API_KEY Missing"}
+            <span className={`stamp ${health.groq_api_key_configured ? "ok" : "err"}`}>
+              {health.groq_api_key_configured ? "HQ Link: Online" : "HQ Key Missing"}
             </span>
           )}
         </div>
@@ -212,7 +239,7 @@ export default function App() {
             type="text"
             value={repoPath}
             onChange={(e) => setRepoPath(e.target.value)}
-            placeholder="Repository path (e.g. . or /path/to/repo)"
+            placeholder="Target repository path (e.g. . or /path/to/repo)"
             aria-label="Repository path"
           />
           <label className="checkbox-label">
@@ -224,10 +251,10 @@ export default function App() {
             Rebuild
           </label>
           <button onClick={handleIndexRepo} disabled={indexBusy} className="primary">
-            {indexBusy ? "Indexing..." : "Index Repo"}
+            {indexBusy ? "Cataloging..." : "Index Archive"}
           </button>
           <button onClick={() => { loadHealth(repoPath); setInspectorTab("system"); }}>
-            Health
+            Diagnostics
           </button>
         </div>
       </header>
@@ -237,13 +264,13 @@ export default function App() {
       <div className="workspace">
         <aside className="sidebar">
           <div className="panel-header">
-            <strong>Conversations</strong>
-            <button onClick={handleNewThread}>+ New</button>
+            <span className="panel-title">Case Files</span>
+            <button onClick={handleNewThread}>+ New Case</button>
           </div>
           <div className="thread-list">
             {threads.length === 0 && (
               <div className="thread-meta" style={{ padding: 8 }}>
-                No saved conversations yet.
+                No open case files yet.
               </div>
             )}
             {threads.map((t) => (
@@ -257,12 +284,12 @@ export default function App() {
                 >
                   <div className="thread-preview">{t.preview}</div>
                   <div className="thread-meta">
-                    {t.thread_id.slice(0, 14)} · {t.message_count} msgs · {t.evidence_count} refs
+                    #{t.thread_id.slice(0, 12)} · {t.message_count} logs · {t.evidence_count} clues
                   </div>
                 </button>
                 <button
                   className="thread-delete-btn"
-                  title="Delete conversation"
+                  title="Delete case file"
                   aria-label={`Delete conversation ${t.thread_id}`}
                   onClick={(e) => handleDeleteThread(e, t.thread_id)}
                 >
@@ -276,25 +303,51 @@ export default function App() {
         <main className="chat-pane">
           <div className="chat-header">
             <span>
-              Thread:{" "}
-              <code>{activeThreadId || "New conversation (created on first message)"}</code>
+              CASE FILE:{" "}
+              <code>{activeThreadId || "Unassigned (opens on first query)"}</code>
             </span>
-            <span>{toolCalls.length} tool calls</span>
+            <span className="stamp">
+              {toolCalls.length} {toolCalls.length === 1 ? "gadget" : "gadgets"} deployed
+            </span>
           </div>
 
           <div className="messages">
             {visibleMessages.length === 0 && (
-              <div className="card">
-                Ask a question about the repository—e.g.{" "}
-                <em>"Where is scan_repository implemented and where is it called?"</em>
+              <div className="briefing-card">
+                <h2>Case Briefing</h2>
+                <p>
+                  Point the desk at any local repository, catalog the archive, and interrogate
+                  the codebase. Every finding is backed by verified file and line clues.
+                </p>
+                <div className="starter-prompts">
+                  {STARTER_QUERIES.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className="starter-btn"
+                      onClick={() => sendQuery(q)}
+                      disabled={chatBusy}
+                    >
+                      &rarr; {q}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
             {visibleMessages.map((msg, i) => (
               <div key={i} className={`msg ${msg.role}`}>
-                <div className="msg-role">{msg.role}</div>
-                {msg.content || (msg.tool_calls ? "[Requested repository tools]" : "")}
+                <div className="msg-role">
+                  {msg.role === "user" ? "Investigator Query" : "Detective Findings"}
+                </div>
+                {msg.content || (msg.tool_calls ? "[Deploying repository inspection gadgets]" : "")}
               </div>
             ))}
+            {chatBusy && (
+              <div className="msg assistant thinking-msg">
+                <div className="msg-role">Detective Findings</div>
+                <span className="thinking-text">Thinking...</span>
+              </div>
+            )}
           </div>
 
           <form className="chat-input-bar" onSubmit={handleSendMessage}>
@@ -302,11 +355,11 @@ export default function App() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about architecture, functions, references, or flows..."
+              placeholder="Interrogate the codebase (functions, call chains, architecture)..."
               disabled={chatBusy}
             />
             <button type="submit" className="primary" disabled={chatBusy || !input.trim()}>
-              {chatBusy ? "Thinking..." : "Send"}
+              {chatBusy ? "Investigating..." : "Investigate"}
             </button>
           </form>
         </main>
@@ -317,19 +370,19 @@ export default function App() {
               className={`tab-btn ${inspectorTab === "evidence" ? "active" : ""}`}
               onClick={() => setInspectorTab("evidence")}
             >
-              Evidence ({evidenceRefs.length})
+              Clues ({evidenceRefs.length})
             </button>
             <button
               className={`tab-btn ${inspectorTab === "tools" ? "active" : ""}`}
               onClick={() => setInspectorTab("tools")}
             >
-              Tools ({toolResults.length})
+              Gadgets ({toolResults.length})
             </button>
             <button
               className={`tab-btn ${inspectorTab === "system" ? "active" : ""}`}
               onClick={() => setInspectorTab("system")}
             >
-              Index & Health
+              Archive & HQ
             </button>
           </div>
 
@@ -337,22 +390,28 @@ export default function App() {
             {inspectorTab === "evidence" && (
               <>
                 {evidenceRefs.length === 0 && (
-                  <div className="card">No evidence references recorded yet.</div>
+                  <div className="card">
+                    No clues logged yet. Ask a question to collect file &amp; line evidence.
+                  </div>
                 )}
                 {evidenceRefs.map((ev, idx) => (
                   <button
                     key={`${ev.tool_call_id}-${idx}`}
-                    className="evidence-link"
+                    className={`evidence-link ${selectedRef === ev.evidence_ref ? "selected" : ""}`}
                     onClick={() => handleOpenEvidence(ev.evidence_ref)}
                   >
-                    <div>{ev.evidence_ref}</div>
-                    <div className="thread-meta">tool: {ev.tool_name}</div>
+                    <div className="tag-header">
+                      <span>{ev.evidence_ref}</span>
+                      <span className="tag-number">TAG #{String(idx + 1).padStart(2, "0")}</span>
+                    </div>
+                    <div className="thread-meta">gadget: {ev.tool_name}</div>
                   </button>
                 ))}
                 {filePreview && (
                   <div className="card">
-                    <div style={{ marginBottom: 6 }}>
-                      <strong>{filePreview.relative_path}</strong> ({filePreview.language})
+                    <div className="tag-header" style={{ marginBottom: 8 }}>
+                      <strong>Exhibit: {filePreview.relative_path}</strong>
+                      <span className="stamp brass">{filePreview.language}</span>
                     </div>
                     <div className="code-preview">
                       {filePreview.content.split("\n").map((line, idx) => {
@@ -376,20 +435,20 @@ export default function App() {
             {inspectorTab === "tools" && (
               <>
                 {toolResults.length === 0 && (
-                  <div className="card">No tool executions recorded yet.</div>
+                  <div className="card">No field gadgets have been deployed yet.</div>
                 )}
                 {toolResults.map((res, idx) => {
                   const call = toolCalls.find((c) => c.tool_call_id === res.tool_call_id);
                   return (
                     <div key={`${res.record_id}-${idx}`} className="card">
-                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <div className="tag-header">
                         <strong>{res.tool_name}</strong>
-                        <span className={`badge ${res.status === "success" ? "ok" : "err"}`}>
-                          {res.status}
+                        <span className={`stamp ${res.status === "success" ? "ok" : "err"}`}>
+                          {res.status === "success" ? "Verified" : "Failed"}
                         </span>
                       </div>
                       {call && (
-                        <pre className="code-preview" style={{ marginTop: 6 }}>
+                        <pre className="code-preview" style={{ marginTop: 8 }}>
                           {JSON.stringify(call.arguments, null, 2)}
                         </pre>
                       )}
@@ -403,24 +462,34 @@ export default function App() {
               <>
                 {indexReport && (
                   <div className="card">
-                    <strong>Last Index Report</strong>
+                    <div className="tag-header" style={{ marginBottom: 6 }}>
+                      <strong>Archive Index Report</strong>
+                      <span className="stamp ok">Cataloged</span>
+                    </div>
                     <div className="thread-meta">Repo: {indexReport.repo_root}</div>
                     <div>Scanned: {indexReport.total_scanned}</div>
-                    <div>Indexed: {indexReport.files_indexed} | Unchanged: {indexReport.files_unchanged}</div>
-                    <div>Deleted: {indexReport.files_deleted} | Chunks added: {indexReport.chunks_added}</div>
+                    <div>
+                      Indexed: {indexReport.files_indexed} | Unchanged: {indexReport.files_unchanged}
+                    </div>
+                    <div>
+                      Deleted: {indexReport.files_deleted} | Chunks added: {indexReport.chunks_added}
+                    </div>
                     <div>Total stored chunks: {indexReport.total_stored_chunks}</div>
                     <div>Duration: {indexReport.duration_seconds}s</div>
                   </div>
                 )}
                 {health && (
                   <div className="card">
-                    <strong>System Health</strong>
+                    <div className="tag-header" style={{ marginBottom: 6 }}>
+                      <strong>HQ Diagnostics</strong>
+                      <span className="stamp ok">Operational</span>
+                    </div>
                     <div className="thread-meta">Python: {health.python_version}</div>
                     <div>Indexed chunks: {health.indexed_chunks}</div>
-                    <div className="thread-meta">Checkpoint DB: {health.checkpoint_db}</div>
+                    <div className="thread-meta">Case Notebook: {health.checkpoint_db}</div>
                     {health.repository && (
                       <div className="thread-meta">
-                        Repo files: {health.repository.total_files}
+                        Target files: {health.repository.total_files}
                       </div>
                     )}
                   </div>

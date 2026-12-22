@@ -81,6 +81,36 @@ def _serialize_message(message: Any) -> dict[str, Any]:
     return payload
 
 
+def _format_case_heading(text: str, max_len: int = 46) -> str:
+    """Create a concise case-file heading from a conversation's opening query."""
+
+    cleaned = " ".join(text.strip().rstrip("?!.").split())
+    prefixes = (
+        "can you please ",
+        "could you please ",
+        "please ",
+        "can you ",
+        "could you ",
+        "tell me ",
+        "show me ",
+    )
+    lowered = cleaned.lower()
+    for prefix in prefixes:
+        if lowered.startswith(prefix):
+            cleaned = cleaned[len(prefix):]
+            break
+
+    if not cleaned:
+        return "Untitled Case"
+
+    cleaned = cleaned[0].upper() + cleaned[1:]
+    if len(cleaned) <= max_len:
+        return cleaned
+
+    truncated = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(",;:")
+    return (truncated or cleaned[:max_len]) + "..."
+
+
 def _list_saved_threads(checkpointer: Any) -> list[dict[str, Any]]:
     """List distinct thread IDs stored in the SQLite checkpoint database."""
 
@@ -109,7 +139,7 @@ def _list_saved_threads(checkpointer: Any) -> list[dict[str, Any]]:
                 evidence_count = len(values.get("evidence_refs") or [])
                 for msg in msgs:
                     if isinstance(msg, HumanMessage):
-                        preview = str(msg.content)[:80]
+                        preview = _format_case_heading(str(msg.content))
                         break
         except Exception:
             pass
