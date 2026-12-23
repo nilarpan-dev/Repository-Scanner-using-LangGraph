@@ -2,14 +2,14 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import sqlite3
-from typing import Iterator
+from typing import Any, Iterator
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from langgraph.checkpoint.sqlite import SqliteSaver
 
 
 DEFAULT_CHECKPOINT_DB_PATH = Path("data/checkpoints.sqlite")
 CHECKPOINT_DB_ENV_VAR = "CODEBASE_DETECTIVE_CHECKPOINT_DB"
+DATABASE_URL_ENV_VAR = "DATABASE_URL"
 
 
 def resolve_checkpoint_db_path(
@@ -76,11 +76,13 @@ def _apply_restrictive_permissions(db_file: Path) -> None:
 @contextmanager
 def open_sqlite_checkpointer(
     db_path: str | Path | None = None,
-) -> Iterator[SqliteSaver]:
+) -> Iterator[Any]:
     """
     Open a SQLite-backed LangGraph checkpointer and keep its
     connection alive for the lifetime of the context manager.
     """
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
 
     resolved_path = prepare_checkpoint_db_path(db_path)
     conn: sqlite3.Connection | None = None
@@ -105,3 +107,44 @@ def open_sqlite_checkpointer(
     finally:
         if conn is not None:
             conn.close()
+
+
+@contextmanager
+def open_postgres_checkpointer(
+    database_url: str | None = None,
+) -> Iterator[Any]:
+    """
+    Open a PostgreSQL-backed LangGraph checkpointer (Neon / Supabase)
+    for serverless deployments where local SQLite is not persistent.
+    """
+
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    conn_str = (database_url or os.getenv(DATABASE_URL_ENV_VAR, "")).strip()
+    if not conn_str:
+        raise RuntimeError("DATABASE_URL is missing.")
+
+    with PostgresSaver.from_conn_string(conn_str) as checkpointer:
+        checkpointer.serde = JsonPlusSerializer(pickle_fallback=False)
+        checkpointer.setup()
+        yield checkpointer
+
+
+@contextmanager
+def open_checkpointer(
+    db_path: str | Path | None = None,
+    database_url: str | None = None,
+) -> Iterator[Any]:
+    """
+    Open the configured checkpointer: Postgres when DATABASE_URL is
+    provided (and no explicit SQLite db_path is forced), otherwise SQLite.
+    """
+
+    resolved_pg = (database_url or os.getenv(DATABASE_URL_ENV_VAR, "")).strip()
+    if resolved_pg and db_path is None:
+        with open_postgres_checkpointer(resolved_pg) as checkpointer:
+            yield checkpointer
+        return
+
+    with open_sqlite_checkpointer(db_path=db_path) as checkpointer:
+        yield checkpointer

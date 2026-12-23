@@ -5,11 +5,11 @@ import time
 from typing import Callable
 
 from .chunker import CodeChunk, chunk_code_file
-from .embedder import CodeEmbedder
+from .embedder import CodeEmbedder, CohereEmbedder, create_embedder
 from .file_reader import read_source_file
 from .observability import log_event
 from .scanner import scan_repository
-from .vector_store import CodeVectorStore
+from .vector_store import CodeVectorStore, PgVectorStore, create_vector_store
 
 
 @dataclass
@@ -38,8 +38,8 @@ def _compute_content_hash(content: str) -> str:
 def index_repository(
     repository_path: str | Path,
     *,
-    vector_store: CodeVectorStore | None = None,
-    embedder: CodeEmbedder | None = None,
+    vector_store: CodeVectorStore | PgVectorStore | None = None,
+    embedder: CodeEmbedder | CohereEmbedder | None = None,
     rebuild: bool = False,
     progress_callback: Callable[[str, str], None] | None = None,
 ) -> IndexingReport:
@@ -66,7 +66,7 @@ def index_repository(
     if progress_callback:
         progress_callback("scan", f"Scanned {summary.total_files} files")
 
-    store = vector_store or CodeVectorStore()
+    store = vector_store or create_vector_store()
 
     if rebuild:
         store.clear()
@@ -127,7 +127,7 @@ def index_repository(
         report.chunks_deleted += store.delete_by_source_paths(modified_paths)
 
     if pending_chunks:
-        code_embedder = embedder or CodeEmbedder()
+        code_embedder = embedder or create_embedder()
         batch_size = 256
         total_pending = len(pending_chunks)
         for start in range(0, total_pending, batch_size):

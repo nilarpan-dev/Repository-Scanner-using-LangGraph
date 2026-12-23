@@ -1,9 +1,10 @@
-sentence-transformers
-chromadb
 groq
+langchain-groq
 python-dotenv
 pydantic
 langgraph
-langgraph-checkpoint-sqlite
+langgraph-checkpoint-postgres
+psycopg[binary]
 fastapi
-uvicorn
+httpx
+numpy

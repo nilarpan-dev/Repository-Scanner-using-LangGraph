@@ -14,12 +14,14 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
 from .checkpointer import (
-    open_sqlite_checkpointer,
+    open_checkpointer,
     prepare_checkpoint_db_path,
 )
+from .embedder import create_embedder
 from .file_reader import read_source_file
 from .indexer import index_repository
 from .observability import configure_logging, log_event
+from .repo_fetcher import resolve_repository_path
 from .repository_tools import create_codebase_tool_registry
 from .retriever import CodeRetriever
 from .scanner import scan_repository
@@ -30,7 +32,7 @@ from .tool_agent import (
     invoke_conversation,
     validate_thread_id,
 )
-from .vector_store import CodeVectorStore, DEFAULT_DB_PATH
+from .vector_store import create_vector_store
 
 
 # ==========================================
@@ -112,17 +114,22 @@ def _format_case_heading(text: str, max_len: int = 46) -> str:
 
 
 def _list_saved_threads(checkpointer: Any) -> list[dict[str, Any]]:
-    """List distinct thread IDs stored in the SQLite checkpoint database."""
+    """List distinct thread IDs stored in the checkpoint database."""
 
-    conn: sqlite3.Connection | None = getattr(checkpointer, "conn", None)
+    conn: Any = getattr(checkpointer, "conn", None)
     if conn is None:
         return []
 
     try:
-        rows = conn.execute(
-            "SELECT DISTINCT thread_id FROM checkpoints ORDER BY rowid DESC"
-        ).fetchall()
-    except sqlite3.Error:
+        if isinstance(conn, sqlite3.Connection):
+            rows = conn.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints ORDER BY rowid DESC"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT thread_id FROM checkpoints GROUP BY thread_id ORDER BY MAX(checkpoint_id) DESC"
+            ).fetchall()
+    except Exception:
         return []
 
     threads: list[dict[str, Any]] = []
@@ -178,14 +185,13 @@ def create_app(
         load_dotenv()
         log_event("api_startup")
 
-        resolved_chroma = Path(chroma_dir or DEFAULT_DB_PATH)
-        app.state.vector_store = CodeVectorStore(persist_directory=resolved_chroma)
+        app.state.vector_store = create_vector_store(persist_directory=chroma_dir)
         app.state.embedder = None
         app.state.model = model
         app.state.agent_cache = {}
         app.state.db_path = db_path
 
-        with open_sqlite_checkpointer(db_path=db_path) as checkpointer:
+        with open_checkpointer(db_path=db_path) as checkpointer:
             app.state.checkpointer = checkpointer
             yield
 
@@ -212,13 +218,12 @@ def create_app(
 
     def _get_embedder():
         if app.state.embedder is None:
-            from .embedder import CodeEmbedder
-
-            app.state.embedder = CodeEmbedder()
+            app.state.embedder = create_embedder()
         return app.state.embedder
 
     def _get_or_build_agent(repo_path: str) -> Any:
-        resolved_repo = str(Path(repo_path).expanduser().resolve())
+        resolved_path = resolve_repository_path(repo_path)
+        resolved_repo = str(resolved_path.expanduser().resolve())
         cache: dict[str, Any] = app.state.agent_cache
         if resolved_repo not in cache:
             retriever = CodeRetriever(
@@ -242,10 +247,9 @@ def create_app(
         packages = {}
         for pkg in (
             "langgraph",
-            "langgraph-checkpoint-sqlite",
-            "chromadb",
+            "langgraph-checkpoint-postgres",
+            "psycopg",
             "pydantic",
-            "sentence-transformers",
             "groq",
             "fastapi",
         ):
@@ -254,11 +258,16 @@ def create_app(
             except importlib.metadata.PackageNotFoundError:
                 packages[pkg] = "missing"
 
-        ckpt_path = prepare_checkpoint_db_path(app.state.db_path)
+        checkpoint_info = (
+            "postgresql"
+            if os.getenv("DATABASE_URL", "").strip() and app.state.db_path is None
+            else str(prepare_checkpoint_db_path(app.state.db_path))
+        )
         repo_status: dict[str, Any] | None = None
         if repo:
             try:
-                summary = scan_repository(repo)
+                resolved_repo = resolve_repository_path(repo)
+                summary = scan_repository(resolved_repo)
                 repo_status = {
                     "root": summary.root,
                     "total_files": summary.total_files,
@@ -271,7 +280,8 @@ def create_app(
             "status": "ok",
             "python_version": sys.version.split()[0],
             "groq_api_key_configured": bool(os.getenv("GROQ_API_KEY", "").strip()),
-            "checkpoint_db": str(ckpt_path),
+            "cohere_api_key_configured": bool(os.getenv("COHERE_API_KEY", "").strip()),
+            "checkpoint_db": checkpoint_info,
             "vector_store_dir": str(app.state.vector_store.persist_directory),
             "indexed_chunks": app.state.vector_store.count(),
             "packages": packages,
@@ -281,8 +291,12 @@ def create_app(
     @app.post("/api/index")
     def index_repo(request: IndexRequest) -> dict[str, Any]:
         try:
+            resolved_repo = resolve_repository_path(
+                request.repo_path,
+                force_refresh=request.rebuild,
+            )
             report = index_repository(
-                repository_path=request.repo_path,
+                repository_path=resolved_repo,
                 vector_store=app.state.vector_store,
                 embedder=_get_embedder(),
                 rebuild=request.rebuild,
@@ -405,7 +419,8 @@ def create_app(
         path: str = Query(..., min_length=1),
     ) -> dict[str, Any]:
         try:
-            code_file = read_source_file(repo_path, path)
+            resolved_repo = resolve_repository_path(repo_path)
+            code_file = read_source_file(resolved_repo, path)
         except (FileNotFoundError, NotADirectoryError, ValueError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         except Exception as error:

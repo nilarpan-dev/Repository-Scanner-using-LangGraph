@@ -239,8 +239,8 @@ export default function App() {
             type="text"
             value={repoPath}
             onChange={(e) => setRepoPath(e.target.value)}
-            placeholder="Target repository path (e.g. . or /path/to/repo)"
-            aria-label="Repository path"
+            placeholder="Local path or GitHub URL (e.g. https://github.com/owner/repo)"
+            aria-label="Repository path or GitHub URL"
           />
           <label className="checkbox-label">
             <input

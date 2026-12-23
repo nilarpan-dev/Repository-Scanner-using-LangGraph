@@ -2445,6 +2445,70 @@ def run_all_tests():
         passed("FastAPI health, index, chat, threads, delete, file preview, and security")
 
     # --------------------------------------
+    # 19. VERCEL & SERVERLESS ADAPTERS
+    # --------------------------------------
+
+    print("\n===== 19. VERCEL & SERVERLESS ADAPTERS =====")
+
+    import io
+    import zipfile
+    from unittest.mock import patch
+    from app.codebase_detective.embedder import CohereEmbedder
+    from app.codebase_detective.repo_fetcher import (
+        _safe_extract_zip,
+        parse_github_url,
+    )
+    from api.index import app as vercel_app
+
+    assert vercel_app is not None
+    assert parse_github_url("https://github.com/octocat/Hello-World") == (
+        "octocat",
+        "Hello-World",
+        None,
+    )
+    assert parse_github_url("https://github.com/octocat/Hello-World/tree/main") == (
+        "octocat",
+        "Hello-World",
+        "main",
+    )
+    assert parse_github_url("/local/path/to/repo") is None
+
+    # Test safe zip extraction & zip-slip rejection.
+    with tempfile.TemporaryDirectory() as zip_tmp_str:
+        zip_tmp = Path(zip_tmp_str)
+        good_buf = io.BytesIO()
+        with zipfile.ZipFile(good_buf, "w") as zf:
+            zf.writestr("repo-abc123/src/app.py", "def ok():\n    return 1\n")
+        extracted = _safe_extract_zip(good_buf.getvalue(), zip_tmp / "extracted")
+        assert (extracted / "src" / "app.py").exists()
+
+        bad_buf = io.BytesIO()
+        with zipfile.ZipFile(bad_buf, "w") as zf:
+            zf.writestr("../evil.py", "print('bad')")
+        expect_exception(
+            ValueError,
+            lambda: _safe_extract_zip(bad_buf.getvalue(), zip_tmp / "bad_out"),
+            "Zip-slip traversal rejected",
+        )
+
+    # Test CohereEmbedder with mocked httpx.post.
+    cohere_emb = CohereEmbedder(api_key="test-cohere-key")
+
+    class _FakeHttpResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"embeddings": {"float": [[3.0, 4.0]]}}
+
+    with patch("app.codebase_detective.embedder.httpx.post", return_value=_FakeHttpResponse()):
+        vecs = cohere_emb.embed_texts(["find auth"])
+        assert vecs.shape == (1, 2)
+        assert np.allclose(np.linalg.norm(vecs, axis=1), 1.0, atol=1e-5)
+
+    passed("Vercel entrypoint, GitHub repo fetcher, zip-slip protection, and CohereEmbedder")
+
+    # --------------------------------------
     # FINAL SUMMARY
     # --------------------------------------
 
